@@ -105,7 +105,7 @@
 #                          its --seed-dir one at a time, each alone in its own
 #                          KLEE process for at most that long, until
 #                          KLEE_MAX_TIME is spent; tests and info still land in
-#                          the job's output directory (symbolic/run_klee_jobs.sh).
+#                          the job's output directory (RunKleeJob.cmake).
 #   INCLUDE_DIRECTORIES / COMPILE_DEFINITIONS / COMPILE_OPTIONS / LINK_LIBRARIES
 #                          same semantics as absolution_add_fuzzer().
 #
@@ -169,8 +169,9 @@ function(absolution_add_symbolic_target)
         # --watchdog runs the timers in a separate process so --max-time and
         # --max-solver-time actually preempt a blocked STP query (without it a
         # hard query hangs past the budget). --max-solver-time bounds each query;
-        # the _klee target also sets `ulimit -s unlimited` because STP recurses
-        # deeply on the TLV walk and otherwise crashes/stalls those queries.
+        # RunKleeJob.cmake also raises the stack limit via prlimit when available
+        # because STP recurses deeply on the TLV walk and otherwise crashes/stalls
+        # those queries.
         # --max-static-fork-pct: past the seeds, an instruction that has made over
         # 10% of the forks follows one side, so a loop over symbolic bytes cannot
         # fill --max-memory, past which KLEE kills states at random.
@@ -416,34 +417,89 @@ $<JOIN:$<TARGET_PROPERTY:${_FLAG_LIB},COMPILE_OPTIONS>,\n>
             endif()
             set(_klee_job_out "${_klee_out}/@JOB@")
         endif()
+        set(_klee_cmd_file "${_SYM_DIR}/klee_cmd.txt")
+        set(_klee_cmd_args
+            ${SYM_KLEE_COMMAND}
+            "--output-dir=${_klee_job_out}"
+            ${SYM_KLEE_ARGS}
+            # symbolic/klee_mem_copy.c, linked into every KLEE bitcode
+            "--function-alias=memcpy:absolution_klee_memcpy"
+            "--function-alias=memmove:absolution_klee_memmove"
+            "--max-time=${SYM_KLEE_MAX_TIME}"
+            "${_OUT_BC}"
+        )
+        string(REPLACE ";" "\n" _klee_cmd_lines "${_klee_cmd_args}")
+        file(GENERATE OUTPUT "${_klee_cmd_file}" CONTENT "${_klee_cmd_lines}\n")
+
         set(_klee_env "")
         if(SYM_LD_LIBRARY_PATH)
             set(_klee_env "${CMAKE_COMMAND}" -E env "LD_LIBRARY_PATH=${SYM_LD_LIBRARY_PATH}")
         endif()
-        # The launcher swallows KLEE's exit code: a run that ends at --max-time,
-        # watchdog kill included, is a normal end. The summary step fails only
-        # if no job produced an output directory (a toolchain/setup error).
-        add_custom_target(${SYM_NAME}_klee
-            COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_klee_out}"
-            COMMAND ${_klee_env} bash "${_ABSOLUTION_MODULE_DIR}/symbolic/run_klee_jobs.sh"
-                "${SYM_KLEE_JOBS}" "${SYM_KLEE_SEED_SLICE}" "${_klee_out}"
-                ${SYM_KLEE_COMMAND}
-                "--output-dir=${_klee_job_out}"
-                ${SYM_KLEE_ARGS}
-                # symbolic/klee_mem_copy.c, linked into every KLEE bitcode
-                --function-alias=memcpy:absolution_klee_memcpy
-                --function-alias=memmove:absolution_klee_memmove
-                "--max-time=${SYM_KLEE_MAX_TIME}"
-                "${_OUT_BC}"
-            COMMAND "${CMAKE_COMMAND}" "-DKLEE_OUT=${_klee_out}" "-DNAME=${SYM_NAME}"
-                "-DJOBS=${SYM_KLEE_JOBS}"
-                -P "${_ABSOLUTION_MODULE_DIR}/SummarizeKleeFindings.cmake"
-            DEPENDS "${_OUT_BC}"
-            WORKING_DIRECTORY "${_SYM_DIR}"
-            COMMENT "[absolution] Running KLEE on ${SYM_NAME} (max-time=${SYM_KLEE_MAX_TIME}s)"
-            USES_TERMINAL
-            VERBATIM
-        )
+        # RunKleeJob.cmake swallows KLEE's exit code: a run that ends at
+        # --max-time, watchdog kill included, is a normal end. The summary step
+        # fails only if no job produced an output directory (a toolchain/setup
+        # error).
+        if(SYM_KLEE_JOBS EQUAL 1)
+            add_custom_target(${SYM_NAME}_klee
+                COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_klee_out}"
+                COMMAND ${_klee_env} "${CMAKE_COMMAND}"
+                    "-DCMD_FILE=${_klee_cmd_file}"
+                    "-DJOB=0"
+                    "-DSEED_SLICE=${SYM_KLEE_SEED_SLICE}"
+                    -P "${_ABSOLUTION_MODULE_DIR}/RunKleeJob.cmake"
+                COMMAND "${CMAKE_COMMAND}" "-DKLEE_OUT=${_klee_out}" "-DNAME=${SYM_NAME}"
+                    "-DJOBS=1"
+                    -P "${_ABSOLUTION_MODULE_DIR}/SummarizeKleeFindings.cmake"
+                DEPENDS "${_OUT_BC}"
+                WORKING_DIRECTORY "${_SYM_DIR}"
+                COMMENT "[absolution] Running KLEE on ${SYM_NAME} (max-time=${SYM_KLEE_MAX_TIME}s)"
+                USES_TERMINAL
+                VERBATIM
+            )
+        else()
+            set(_klee_job_targets "")
+            math(EXPR _klee_last_job "${SYM_KLEE_JOBS} - 1")
+            foreach(_k RANGE 0 ${_klee_last_job})
+                set(_jt "${SYM_NAME}_klee_job_${_k}")
+                add_custom_target(${_jt}
+                    COMMAND ${_klee_env} "${CMAKE_COMMAND}"
+                        "-DCMD_FILE=${_klee_cmd_file}"
+                        "-DJOB=${_k}"
+                        "-DSEED_SLICE=${SYM_KLEE_SEED_SLICE}"
+                        "-DLOG_FILE=${_klee_out}/${_k}.log"
+                        -P "${_ABSOLUTION_MODULE_DIR}/RunKleeJob.cmake"
+                    WORKING_DIRECTORY "${_SYM_DIR}"
+                    COMMENT "[absolution] Running KLEE job ${_k} on ${SYM_NAME}"
+                    VERBATIM
+                )
+                list(APPEND _klee_job_targets "${_jt}")
+            endforeach()
+            set(_klee_build_cfg "")
+            if(CMAKE_CONFIGURATION_TYPES)
+                set(_klee_build_cfg --config "$<CONFIG>")
+            endif()
+            add_custom_target(${SYM_NAME}_klee
+                COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_klee_out}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${_klee_out}"
+                COMMAND "${CMAKE_COMMAND}" -E echo
+                    "[absolution] ${SYM_KLEE_JOBS} KLEE jobs running side by side; their output goes to ${_klee_out}/<job>.log"
+                COMMAND "${CMAKE_COMMAND}" -E env "MAKEFLAGS="
+                    "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+                    ${_klee_build_cfg}
+                    --parallel "${SYM_KLEE_JOBS}"
+                    --target ${_klee_job_targets}
+                COMMAND "${CMAKE_COMMAND}" -E echo
+                    "[absolution] a watchdog kill/timeout is a normal end for a symbolic campaign."
+                COMMAND "${CMAKE_COMMAND}" "-DKLEE_OUT=${_klee_out}" "-DNAME=${SYM_NAME}"
+                    "-DJOBS=${SYM_KLEE_JOBS}"
+                    -P "${_ABSOLUTION_MODULE_DIR}/SummarizeKleeFindings.cmake"
+                DEPENDS "${_OUT_BC}"
+                WORKING_DIRECTORY "${_SYM_DIR}"
+                COMMENT "[absolution] Running KLEE on ${SYM_NAME} (${SYM_KLEE_JOBS} jobs, max-time=${SYM_KLEE_MAX_TIME}s)"
+                USES_TERMINAL
+                VERBATIM
+            )
+        endif()
     endif()
 
     set(${SYM_NAME}_BITCODE  "${_OUT_BC}"     PARENT_SCOPE)
