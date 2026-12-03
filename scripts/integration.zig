@@ -9,6 +9,8 @@
 //!
 //! Run a single test (substring match on test id):
 //!            zig run scripts/integration.zig -- simple_struct
+//! Run an existing binary:
+//!            zig run scripts/integration.zig -- --binary zig-out/bin/absolution
 
 const std = @import("std");
 
@@ -26,17 +28,35 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
 
-    // 0. Parse optional filter from argv
+    // 0. Parse optional filter and binary path from argv
     const process_args = try init.minimal.args.toSlice(arena);
-    const filter: ?[]const u8 = if (process_args.len > 1) process_args[1] else null;
+    var filter: ?[]const u8 = null;
+    var binary_path: []const u8 = "zig-out/bin/absolution";
+    var build = true;
+    var arg_index: usize = 1;
+    while (arg_index < process_args.len) : (arg_index += 1) {
+        const arg = process_args[arg_index];
+        if (std.mem.eql(u8, arg, "--binary")) {
+            arg_index += 1;
+            if (arg_index == process_args.len) return error.MissingBinaryPath;
+            binary_path = process_args[arg_index];
+            build = false;
+        } else if (filter == null) {
+            filter = arg;
+        } else {
+            return error.UnexpectedArgument;
+        }
+    }
     if (filter) |f| out(io, bold ++ "Filter: " ++ reset ++ "{s}\n", .{f});
 
     // 1. Build absolution
-    out(io, bold ++ "Building absolution..." ++ reset ++ "\n", .{});
-    try buildAbsolution(gpa, io);
+    if (build) {
+        out(io, bold ++ "Building absolution..." ++ reset ++ "\n", .{});
+        try buildAbsolution(gpa, io);
+    }
 
-    std.Io.Dir.cwd().access(io, "zig-out/bin/absolution", .{}) catch {
-        out(io, red ++ "absolution binary not found at zig-out/bin/absolution" ++ reset ++ "\n", .{});
+    std.Io.Dir.cwd().access(io, binary_path, .{}) catch {
+        out(io, red ++ "absolution binary not found at {s}" ++ reset ++ "\n", .{binary_path});
         std.process.exit(1);
     };
 
@@ -72,7 +92,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
-        if (runOneTest(gpa, arena, io, tc, idx)) {
+        if (runOneTest(gpa, arena, io, binary_path, tc, idx)) {
             out(io, "  " ++ green ++ "PASS" ++ reset ++ "  {s}\n", .{tc.test_id});
             passed += 1;
         } else |err| {
@@ -225,6 +245,7 @@ fn runOneTest(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
     io: std.Io,
+    binary_path: []const u8,
     tc: TestCase,
     idx: usize,
 ) !void {
@@ -238,7 +259,7 @@ fn runOneTest(
 
     // -- Build absolution argv --
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(arena, "zig-out/bin/absolution");
+    try argv.append(arena, binary_path);
     for (tc.targets) |t| {
         try argv.appendSlice(arena, &.{ "--targets", t });
     }
