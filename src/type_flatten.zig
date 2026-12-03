@@ -10,9 +10,9 @@ const ir = @import("cgen/ir.zig");
 pub const Domain = ir.Domain;
 
 const ParseError = std.mem.Allocator.Error;
-const Dimensions = std.ArrayListUnmanaged(ir.Dimension);
-const DimPositions = std.ArrayListUnmanaged(usize);
-const Fields = std.ArrayListUnmanaged(ir.Field);
+const Dimensions = std.ArrayList(ir.Dimension);
+const DimPositions = std.ArrayList(usize);
+const Fields = std.ArrayList(ir.Field);
 
 const root_prefix = ".";
 
@@ -29,7 +29,7 @@ const DimStack = struct {
     }
 
     fn pop(self: *DimStack) void {
-        _ = self.dims.pop();
+        _ = self.dims.pop().?;
     }
 
     fn cloneDims(self: DimStack, allocator: std.mem.Allocator) ![]const ir.Dimension {
@@ -225,7 +225,7 @@ fn addPadding(
     pad_index: *usize,
 ) ParseError!void {
     if (bits == 0) return;
-    const name = try std.fmt.allocPrint(allocator, "{s}_pad{d}", .{ prefix, pad_index.* });
+    const name = try allocator.print("{s}_pad{d}", .{ prefix, pad_index.* });
     errdefer allocator.free(name);
     pad_index.* += 1;
     const dims_copy = try dim_stack.cloneDims(allocator);
@@ -242,9 +242,9 @@ fn addPadding(
 
 /// Join a prefix and field name, avoiding duplicate dots for root prefixes.
 fn joinFieldName(allocator: std.mem.Allocator, prefix: []const u8, name: []const u8) ParseError![]const u8 {
-    if (prefix.len == 0) return std.fmt.allocPrint(allocator, ".{s}", .{name});
+    if (prefix.len == 0) return allocator.print(".{s}", .{name});
     const needs_dot = prefix[prefix.len - 1] != '.';
-    return std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ prefix, if (needs_dot) "." else "", name });
+    return allocator.print("{s}{s}{s}", .{ prefix, if (needs_dot) "." else "", name });
 }
 
 test "DimStack append, cloneDims, and pop" {

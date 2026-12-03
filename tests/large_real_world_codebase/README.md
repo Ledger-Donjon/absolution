@@ -1,40 +1,13 @@
-# bigone test - SKIPPED (arocc bug)
+# Large real-world codebase test
 
-This test is currently skipped due to an upstream arocc parser bug.
+This integration test exercises absolution against a large C translation unit. Its
+golden output is `target.c.zon`, so the integration suite runs it normally.
 
-## Issue
-
-The arocc parser crashes with `panic: reached unreachable code` in `TypeStore.zig:167`
-when processing this file. The crash occurs at line 7678 on the function:
-
-```c
-static void reedSolomonComputeRemainder(const uint8_t data[], int dataLen,
-    const uint8_t generator[], int degree, uint8_t result[])
-```
-
-The bug requires the accumulated parser state from the preceding 7677 lines to trigger.
-See `tests/aroccbug/README.md` for detailed analysis.
-
-## Why zig cc works but absolution doesn't
-
-- `zig cc` uses LLVM's Clang frontend - compiles this file fine
-- absolution uses arocc (Zig-native C frontend) for AST access - crashes on this file
-
-## Golden file
-
-The golden file is named `bigone.c.zon.skip-arocc-bug` to skip this test.
-The integration script recognizes this suffix and skips with a warning.
-
-## When arocc fixes the bug
-
-1. Update arocc version in `build.zig.zon`
-2. Test if this file parses: `./zig-out/bin/absolution --targets tests/bigone/bigone.c ...`
-3. If it works, rename the golden file:
-   ```bash
-   mv bigone.c.zon.skip-arocc-bug bigone.c.zon
-   ```
+The test was previously skipped because arocc crashed in `TypeStore.zig` while
+processing `reedSolomonComputeRemainder`. The arocc revision used with Zig 0.17.1
+fixes that parser bug.
 
 ## Upstream
 
 - arocc: https://github.com/Vexu/arocc
-- Version: `da0aedc2625fc16beceb641823a22ccfe58a73ff`
+- Revision: `c12999712585f9d67acc290c4ba51e89ec1d7fb5`

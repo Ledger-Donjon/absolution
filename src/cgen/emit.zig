@@ -89,7 +89,7 @@ fn mangleName(allocator: std.mem.Allocator, path: []const u8, symbol: []const u8
             c.* = '_';
         }
     }
-    return std.fmt.allocPrint(allocator, "{s}_{s}", .{ sanitized, symbol });
+    return allocator.print("{s}_{s}", .{ sanitized, symbol });
 }
 
 /// Build a C expression that indexes into a dense whole_values blob using the
@@ -267,16 +267,16 @@ pub fn writeFuzzerC(
         \\
     );
 
-    const fwd_decl = try std.fmt.allocPrint(allocator, "int {s}(const uint8_t *data, size_t size);\n\n", .{entry_name});
+    const fwd_decl = try allocator.print("int {s}(const uint8_t *data, size_t size);\n\n", .{entry_name});
     defer allocator.free(fwd_decl);
     try file.writeStreamingAll(io, fwd_decl);
 
-    const globals_size_define = try std.fmt.allocPrint(allocator, "#define ABSOLUTION_GLOBALS_SIZE {d}\n\n", .{needed_bytes});
+    const globals_size_define = try allocator.print("#define ABSOLUTION_GLOBALS_SIZE {d}\n\n", .{needed_bytes});
     defer allocator.free(globals_size_define);
     try file.writeStreamingAll(io, globals_size_define);
 
     for (func_symbols) |sym| {
-        const func_decl = try std.fmt.allocPrint(allocator, "extern void {s}(void);\n", .{sym});
+        const func_decl = try allocator.print("extern void {s}(void);\n", .{sym});
         defer allocator.free(func_decl);
         try file.writeStreamingAll(io, func_decl);
     }
@@ -312,12 +312,12 @@ fn emitGlobalStorage(
         defer allocator.free(mangled);
 
         if (g.is_static) {
-            const line = try std.fmt.allocPrint(allocator, "{s} {s} {s}\n", .{ g.source_file, g.name, mangled });
+            const line = try allocator.print("{s} {s} {s}\n", .{ g.source_file, g.name, mangled });
             defer allocator.free(line);
             try redef_file.writeStreamingAll(io, line);
         }
 
-        const decl = try std.fmt.allocPrint(allocator, "uint8_t __attribute__((weak)) {s}[{d}];\n", .{ mangled, g.size_bytes });
+        const decl = try allocator.print("uint8_t __attribute__((weak)) {s}[{d}];\n", .{ mangled, g.size_bytes });
         defer allocator.free(decl);
         try file.writeStreamingAll(io, decl);
     }
@@ -468,7 +468,7 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                 if (ir.isWholeFieldDense(f)) {
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, &.{}, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(dst_expr);
                     const blob_str = try std.fmt.bufPrint(&bytes_buf, "{d}", .{ir.wholeFieldBytes(f)});
 
@@ -483,9 +483,9 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     }
                 } else {
                     const src_base = if (vals.len > 1)
-                        try std.fmt.allocPrint(allocator, "idx_{s} * {s}_BLOB_BYTES", .{ label, label })
+                        try allocator.print("idx_{s} * {s}_BLOB_BYTES", .{ label, label })
                     else
-                        try std.fmt.allocPrint(allocator, "0", .{});
+                        try allocator.print("0", .{});
                     defer allocator.free(src_base);
 
                     for (f.dims, 0..) |d, fi| {
@@ -496,7 +496,7 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
 
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, f.dims, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(dst_expr);
 
                     var blob_off_buf: [256]u8 = undefined;
@@ -528,7 +528,7 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
             );
             defer allocator.free(offset_expr);
 
-            const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+            const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
             defer allocator.free(dst_expr);
 
             const current_depth = loop_stack.depth();
@@ -728,7 +728,7 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
 
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, f.dims, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const src_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const src_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(src_expr);
 
                     var blob_off_buf: [256]u8 = undefined;
@@ -878,7 +878,7 @@ fn emitEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, 
         \\
     );
 
-    const call_line = try std.fmt.allocPrint(allocator, "    int res = {s}(data, size);\n", .{entry_name});
+    const call_line = try allocator.print("    int res = {s}(data, size);\n", .{entry_name});
     defer allocator.free(call_line);
     try file.writeStreamingAll(io, call_line);
 

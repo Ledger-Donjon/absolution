@@ -17,7 +17,7 @@ pub const Global = ir.Global;
 pub const EnumTable = std.StringHashMapUnmanaged([]const i128);
 
 const ParseError = std.mem.Allocator.Error;
-const FieldsBuilder = std.ArrayListUnmanaged(Field);
+const FieldsBuilder = std.ArrayList(Field);
 
 /// C parser built on aro, specialized for extracting global variables.
 ///

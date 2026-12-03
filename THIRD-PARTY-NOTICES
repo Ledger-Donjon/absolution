@@ -360,6 +360,7 @@ convenience.
 
 9. arocc (aro C compiler)  (build dependency, statically linked)
    https://github.com/Vexu/arocc
+   Revision: c12999712585f9d67acc290c4ba51e89ec1d7fb5
    License: MIT
 
    Copyright (c) 2021 Veikka Tuominen

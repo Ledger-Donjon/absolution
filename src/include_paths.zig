@@ -115,7 +115,7 @@ fn getTargetLibcSubdir(
         else => @tagName(abi),
     };
 
-    return try std.fmt.allocPrint(arena, "{s}-{s}-{s}", .{ arch_name, os_name, abi_name });
+    return try arena.print("{s}-{s}-{s}", .{ arch_name, os_name, abi_name });
 }
 
 /// Get the generic libc subdirectory based on ABI family.
@@ -153,7 +153,7 @@ fn getArchOsAnySubdir(arena: std.mem.Allocator, arch: std.Target.Cpu.Arch, os: s
         else => @tagName(os),
     };
 
-    return try std.fmt.allocPrint(arena, "{s}-{s}-any", .{ arch_name, os_name });
+    return try arena.print("{s}-{s}-any", .{ arch_name, os_name });
 }
 
 /// Get the any-os-any wildcard subdirectory.
@@ -167,7 +167,7 @@ fn getAnyOsAnySubdir(arena: std.mem.Allocator, os: std.Target.Os.Tag) !?[]const 
         else => @tagName(os),
     };
 
-    return try std.fmt.allocPrint(arena, "any-{s}-any", .{os_name});
+    return try arena.print("any-{s}-any", .{os_name});
 }
 
 test "getTargetLibcSubdir x86_64/linux/gnu" {

@@ -29,11 +29,11 @@ pub fn main(init: std.process.Init) !void {
 
     // Parser setup
     var parser = try absolution.Parser.init(gpa, arena, io, opts.cflags);
-    defer if (builtin.mode != .ReleaseFast) parser.deinit();
+    defer if (builtin.mode != .fast) parser.deinit();
 
     // Retrieve Globals from targets
     var globals = try parser.collectGlobals(opts.targets);
-    defer if (builtin.mode != .ReleaseFast) absolution.Parser.freeGlobals(gpa, &globals);
+    defer if (builtin.mode != .fast) absolution.Parser.freeGlobals(gpa, &globals);
 
     // Optional: retrieve invariant and apply constraints
     var func_symbols: []const []const u8 = &.{};
@@ -47,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
             return err;
         };
         // tied to enclosing scope
-        defer if (builtin.mode != .ReleaseFast) inv.deinit();
+        defer if (builtin.mode != .fast) inv.deinit();
         const res = try inv.applyToGlobals(gpa, arena, globals);
         globals = res.globals;
         func_symbols = res.func_symbols;

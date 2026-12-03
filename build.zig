@@ -58,9 +58,7 @@ pub fn build(b: *std.Build) void {
 
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const mod_tests = b.addTest(.{
         .root_module = mod,
@@ -111,14 +109,17 @@ pub fn install_zig_cc_sysroot_headers(b: *std.Build) void {
     // We preserve this layout under `zig-out/lib/...` so the runtime can add
     // these directories in the same order without depending on the host.
 
-    const zig_include_dir = b.graph.zig_lib_directory.join(b.allocator, &.{"include"}) catch unreachable;
+    const zig_exe_dir = std.fs.path.dirname(b.graph.zig_exe) orelse
+        @panic("Zig executable path has no parent directory");
+    const zig_lib_dir = b.pathResolve(&.{ zig_exe_dir, "lib" });
+    const zig_include_dir = b.pathResolve(&.{ zig_lib_dir, "include" });
     b.installDirectory(.{
         .source_dir = .{ .cwd_relative = zig_include_dir },
         .install_dir = .prefix,
         .install_subdir = "lib/include",
     });
 
-    const zig_libc_include_dir = b.graph.zig_lib_directory.join(b.allocator, &.{"libc/include"}) catch unreachable;
+    const zig_libc_include_dir = b.pathResolve(&.{ zig_lib_dir, "libc", "include" });
     b.installDirectory(.{
         .source_dir = .{ .cwd_relative = zig_libc_include_dir },
         .install_dir = .prefix,
