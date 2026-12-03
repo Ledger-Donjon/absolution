@@ -109,19 +109,15 @@ pub fn install_zig_cc_sysroot_headers(b: *std.Build) void {
     // We preserve this layout under `zig-out/lib/...` so the runtime can add
     // these directories in the same order without depending on the host.
 
-    const zig_exe_dir = std.fs.path.dirname(b.graph.zig_exe) orelse
-        @panic("Zig executable path has no parent directory");
-    const zig_lib_dir = b.pathResolve(&.{ zig_exe_dir, "lib" });
-    const zig_include_dir = b.pathResolve(&.{ zig_lib_dir, "include" });
+    const zig_lib = std.Build.LazyPath.zig_lib;
     b.installDirectory(.{
-        .source_dir = .{ .cwd_relative = zig_include_dir },
+        .source_dir = zig_lib.path(b, "include"),
         .install_dir = .prefix,
         .install_subdir = "lib/include",
     });
 
-    const zig_libc_include_dir = b.pathResolve(&.{ zig_lib_dir, "libc", "include" });
     b.installDirectory(.{
-        .source_dir = .{ .cwd_relative = zig_libc_include_dir },
+        .source_dir = zig_lib.path(b, "libc/include"),
         .install_dir = .prefix,
         .install_subdir = "lib/libc/include",
     });
