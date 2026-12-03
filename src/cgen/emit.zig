@@ -2,50 +2,34 @@ const std = @import("std");
 const Parser = @import("../Parser.zig");
 const ir = @import("ir.zig");
 
-fn writeIndent(io: std.Io, file: *std.Io.File, depth: usize) !void {
-    for (0..depth) |_| try file.writeStreamingAll(io, "    ");
+fn writeIndent(writer: *std.Io.Writer, depth: usize) !void {
+    for (0..depth) |_| try writer.print("    ", .{});
 }
 
-fn emitMemset(io: std.Io, file: *std.Io.File, depth: usize, dst: []const u8, value: []const u8, size: []const u8) !void {
-    try writeIndent(io, file, depth);
-    try file.writeStreamingAll(io, "memset(");
-    try file.writeStreamingAll(io, dst);
-    try file.writeStreamingAll(io, ", ");
-    try file.writeStreamingAll(io, value);
-    try file.writeStreamingAll(io, ", ");
-    try file.writeStreamingAll(io, size);
-    try file.writeStreamingAll(io, ");\n");
+fn emitMemset(writer: *std.Io.Writer, depth: usize, dst: []const u8, value: []const u8, size: []const u8) !void {
+    try writeIndent(writer, depth);
+    try writer.print("memset({s}, {s}, {s});\n", .{ dst, value, size });
 }
 
-fn emitMemcpy(io: std.Io, file: *std.Io.File, depth: usize, dst: []const u8, src: []const u8, size: []const u8) !void {
-    try writeIndent(io, file, depth);
-    try file.writeStreamingAll(io, "memcpy(");
-    try file.writeStreamingAll(io, dst);
-    try file.writeStreamingAll(io, ", ");
-    try file.writeStreamingAll(io, src);
-    try file.writeStreamingAll(io, ", ");
-    try file.writeStreamingAll(io, size);
-    try file.writeStreamingAll(io, ");\n");
+fn emitMemcpy(writer: *std.Io.Writer, depth: usize, dst: []const u8, src: []const u8, size: []const u8) !void {
+    try writeIndent(writer, depth);
+    try writer.print("memcpy({s}, {s}, {s});\n", .{ dst, src, size });
 }
 
-fn incrementOffset(io: std.Io, file: *std.Io.File, depth: usize, inc: []const u8) !void {
-    try writeIndent(io, file, depth);
-    try file.writeStreamingAll(io, "off += ");
-    try file.writeStreamingAll(io, inc);
-    try file.writeStreamingAll(io, ";\n");
+fn incrementOffset(writer: *std.Io.Writer, depth: usize, inc: []const u8) !void {
+    try writeIndent(writer, depth);
+    try writer.print("off += {s};\n", .{inc});
 }
 
 /// Helper for managing nested loop generation.
 const LoopStack = struct {
-    file: *std.Io.File,
-    io: std.Io,
+    writer: *std.Io.Writer,
     base_depth: usize,
     current_depth: usize,
 
-    fn init(io: std.Io, file: *std.Io.File, base_depth: usize) LoopStack {
+    fn init(writer: *std.Io.Writer, base_depth: usize) LoopStack {
         return .{
-            .file = file,
-            .io = io,
+            .writer = writer,
             .base_depth = base_depth,
             .current_depth = base_depth,
         };
@@ -53,14 +37,14 @@ const LoopStack = struct {
 
     /// Open a loop for a dimension.
     fn openLoop(self: *LoopStack, dim: ir.Dimension, index: usize) !void {
-        try writeIndent(self.io, self.file, self.current_depth);
+        try writeIndent(self.writer, self.current_depth);
         var buf: [128]u8 = undefined;
         const line = try std.fmt.bufPrint(
             &buf,
             "for (size_t i{d} = 0; i{d} < {d}; i{d}++) {{\n",
             .{ index, index, dim.len, index },
         );
-        try self.file.writeStreamingAll(self.io, line);
+        try self.writer.writeAll(line);
         self.current_depth += 1;
     }
 
@@ -69,8 +53,8 @@ const LoopStack = struct {
         var i: usize = 0;
         while (i < count) : (i += 1) {
             self.current_depth -= 1;
-            try writeIndent(self.io, self.file, self.current_depth);
-            try self.file.writeStreamingAll(self.io, "}\n");
+            try writeIndent(self.writer, self.current_depth);
+            try self.writer.writeAll("}\n");
         }
     }
 
@@ -89,7 +73,7 @@ fn mangleName(allocator: std.mem.Allocator, path: []const u8, symbol: []const u8
             c.* = '_';
         }
     }
-    return std.fmt.allocPrint(allocator, "{s}_{s}", .{ sanitized, symbol });
+    return allocator.print("{s}_{s}", .{ sanitized, symbol });
 }
 
 /// Build a C expression that indexes into a dense whole_values blob using the
@@ -148,7 +132,7 @@ fn emitOffsetCalc(
 
 /// Emit file-scope domain tables for .values and .pointers fields.
 /// These are used by both the sampler (to pick values) and the checker (to validate post-run).
-fn emitDomainTables(io: std.Io, globals: []const Parser.Global, file: *std.Io.File) !void {
+fn emitDomainTables(globals: []const Parser.Global, writer: *std.Io.Writer) !void {
     var num_buf: [64]u8 = undefined;
     var bytes_buf: [64]u8 = undefined;
     var value_idx: usize = 0;
@@ -169,23 +153,23 @@ fn emitDomainTables(io: std.Io, globals: []const Parser.Global, file: *std.Io.Fi
                     const label = try std.fmt.bufPrint(&label_buf, "FM_VAL_{d}", .{value_idx});
                     value_idx += 1;
 
-                    try file.writeStreamingAll(io, "static const uint8_t ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "[] = { ");
+                    try writer.writeAll("static const uint8_t ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("[] = { ");
                     for (vals, 0..) |v, vi| {
-                        if (vi > 0) try file.writeStreamingAll(io, ", ");
+                        if (vi > 0) try writer.writeAll(", ");
                         for (0..bytes) |bi| {
-                            if (bi > 0) try file.writeStreamingAll(io, ", ");
+                            if (bi > 0) try writer.writeAll(", ");
                             const byte_val: u8 = if (bi < v.len) v[bi] else 0;
                             const byte_str = try std.fmt.bufPrint(&num_buf, "0x{X:0>2}", .{byte_val});
-                            try file.writeStreamingAll(io, byte_str);
+                            try writer.writeAll(byte_str);
                         }
                     }
-                    try file.writeStreamingAll(io, " };\n");
+                    try writer.writeAll(" };\n");
                     const count_str = try std.fmt.bufPrint(&num_buf, "#define {s}_COUNT {d}\n", .{ label, vals.len });
-                    try file.writeStreamingAll(io, count_str);
+                    try writer.writeAll(count_str);
                     const bytes_def = try std.fmt.bufPrint(&num_buf, "#define {s}_BYTES {s}\n", .{ label, bytes_str });
-                    try file.writeStreamingAll(io, bytes_def);
+                    try writer.writeAll(bytes_def);
                 },
                 .whole_values => |vals| {
                     if (vals.len == 0) continue;
@@ -195,23 +179,23 @@ fn emitDomainTables(io: std.Io, globals: []const Parser.Global, file: *std.Io.Fi
                     const label = try std.fmt.bufPrint(&label_buf, "FM_WVAL_{d}", .{wval_idx});
                     wval_idx += 1;
 
-                    try file.writeStreamingAll(io, "static const uint8_t ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "[] = { ");
+                    try writer.writeAll("static const uint8_t ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("[] = { ");
                     for (vals, 0..) |v, vi| {
-                        if (vi > 0) try file.writeStreamingAll(io, ", ");
+                        if (vi > 0) try writer.writeAll(", ");
                         for (0..blob_bytes) |bi| {
-                            if (bi > 0) try file.writeStreamingAll(io, ", ");
+                            if (bi > 0) try writer.writeAll(", ");
                             const byte_val: u8 = if (bi < v.len) v[bi] else 0;
                             const byte_str = try std.fmt.bufPrint(&num_buf, "0x{X:0>2}", .{byte_val});
-                            try file.writeStreamingAll(io, byte_str);
+                            try writer.writeAll(byte_str);
                         }
                     }
-                    try file.writeStreamingAll(io, " };\n");
+                    try writer.writeAll(" };\n");
                     const count_str = try std.fmt.bufPrint(&num_buf, "#define {s}_COUNT {d}\n", .{ label, vals.len });
-                    try file.writeStreamingAll(io, count_str);
+                    try writer.writeAll(count_str);
                     const bytes_def = try std.fmt.bufPrint(&num_buf, "#define {s}_BLOB_BYTES {s}\n", .{ label, blob_str });
-                    try file.writeStreamingAll(io, bytes_def);
+                    try writer.writeAll(bytes_def);
                 },
                 .pointers => |ptrs| {
                     if (ptrs.len == 0) continue;
@@ -219,23 +203,23 @@ fn emitDomainTables(io: std.Io, globals: []const Parser.Global, file: *std.Io.Fi
                     const ptr_label = try std.fmt.bufPrint(&ptr_label_buf, "FM_PTR_{d}", .{ptr_idx});
                     ptr_idx += 1;
 
-                    try file.writeStreamingAll(io, "static void *");
-                    try file.writeStreamingAll(io, ptr_label);
-                    try file.writeStreamingAll(io, "[] = { ");
+                    try writer.writeAll("static void *");
+                    try writer.writeAll(ptr_label);
+                    try writer.writeAll("[] = { ");
                     for (ptrs, 0..) |p, pi| {
-                        if (pi > 0) try file.writeStreamingAll(io, ", ");
-                        try file.writeStreamingAll(io, "&");
-                        try file.writeStreamingAll(io, p);
+                        if (pi > 0) try writer.writeAll(", ");
+                        try writer.writeAll("&");
+                        try writer.writeAll(p);
                     }
-                    try file.writeStreamingAll(io, " };\n");
+                    try writer.writeAll(" };\n");
                     const count_str = try std.fmt.bufPrint(&num_buf, "#define {s}_COUNT {d}\n", .{ ptr_label, ptrs.len });
-                    try file.writeStreamingAll(io, count_str);
+                    try writer.writeAll(count_str);
                 },
             }
         }
     }
 
-    if (value_idx > 0 or wval_idx > 0 or ptr_idx > 0) try file.writeStreamingAll(io, "\n");
+    if (value_idx > 0 or wval_idx > 0 or ptr_idx > 0) try writer.writeAll("\n");
 }
 
 /// Generate the complete fuzzer C file and `objcopy` redefinition file.
@@ -254,11 +238,13 @@ pub fn writeFuzzerC(
 ) !void {
     var file = try std.Io.Dir.cwd().createFile(io, out_path, .{ .truncate = true });
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var writer = file.writer(io, &file_buffer);
 
     var redef_file = try std.Io.Dir.cwd().createFile(io, redef_path, .{ .truncate = true });
     defer redef_file.close(io);
 
-    try file.writeStreamingAll(io,
+    try writer.interface.writeAll(
         \\#include <stdint.h>
         \\#include <stddef.h>
         \\#include <stdlib.h>
@@ -267,31 +253,32 @@ pub fn writeFuzzerC(
         \\
     );
 
-    const fwd_decl = try std.fmt.allocPrint(allocator, "int {s}(const uint8_t *data, size_t size);\n\n", .{entry_name});
+    const fwd_decl = try allocator.print("int {s}(const uint8_t *data, size_t size);\n\n", .{entry_name});
     defer allocator.free(fwd_decl);
-    try file.writeStreamingAll(io, fwd_decl);
+    try writer.interface.writeAll(fwd_decl);
 
-    const globals_size_define = try std.fmt.allocPrint(allocator, "#define ABSOLUTION_GLOBALS_SIZE {d}\n\n", .{needed_bytes});
+    const globals_size_define = try allocator.print("#define ABSOLUTION_GLOBALS_SIZE {d}\n\n", .{needed_bytes});
     defer allocator.free(globals_size_define);
-    try file.writeStreamingAll(io, globals_size_define);
+    try writer.interface.writeAll(globals_size_define);
 
     for (func_symbols) |sym| {
-        const func_decl = try std.fmt.allocPrint(allocator, "extern void {s}(void);\n", .{sym});
+        const func_decl = try allocator.print("extern void {s}(void);\n", .{sym});
         defer allocator.free(func_decl);
-        try file.writeStreamingAll(io, func_decl);
+        try writer.interface.writeAll(func_decl);
     }
-    if (func_symbols.len > 0) try file.writeStreamingAll(io, "\n");
+    if (func_symbols.len > 0) try writer.interface.writeAll("\n");
 
-    try emitGlobalStorage(allocator, io, globals, &file, &redef_file);
+    try emitGlobalStorage(allocator, globals, &writer.interface, io, &redef_file);
 
-    try file.writeStreamingAll(io, "\n");
+    try writer.interface.writeAll("\n");
 
-    try emitDomainTables(io, globals, &file);
+    try emitDomainTables(globals, &writer.interface);
     // Fuzzer keeps sampling every field (pointers included): concrete fuzzer
     // bytes are a valid pointer bit-pattern and the fuzz harness re-points them.
-    try emitSampler(allocator, io, globals, &file, false);
-    try emitChecker(allocator, io, globals, &file);
-    try emitEntrypoint(allocator, io, &file, entry_name, post_check);
+    try emitSampler(allocator, globals, &writer.interface, false);
+    try emitChecker(allocator, globals, &writer.interface);
+    try emitEntrypoint(allocator, &writer.interface, entry_name, post_check);
+    try writer.interface.flush();
 }
 
 /// Emit the weak global storage arrays (one per global) and, for `static`
@@ -299,9 +286,9 @@ pub fn writeFuzzerC(
 /// symbolic emitters.
 fn emitGlobalStorage(
     allocator: std.mem.Allocator,
-    io: std.Io,
     globals: []const Parser.Global,
-    file: *std.Io.File,
+    writer: *std.Io.Writer,
+    io: std.Io,
     redef_file: *std.Io.File,
 ) !void {
     for (globals) |g| {
@@ -312,14 +299,14 @@ fn emitGlobalStorage(
         defer allocator.free(mangled);
 
         if (g.is_static) {
-            const line = try std.fmt.allocPrint(allocator, "{s} {s} {s}\n", .{ g.source_file, g.name, mangled });
+            const line = try allocator.print("{s} {s} {s}\n", .{ g.source_file, g.name, mangled });
             defer allocator.free(line);
             try redef_file.writeStreamingAll(io, line);
         }
 
-        const decl = try std.fmt.allocPrint(allocator, "uint8_t __attribute__((weak)) {s}[{d}];\n", .{ mangled, g.size_bytes });
+        const decl = try allocator.print("uint8_t __attribute__((weak)) {s}[{d}];\n", .{ mangled, g.size_bytes });
         defer allocator.free(decl);
-        try file.writeStreamingAll(io, decl);
+        try writer.writeAll(decl);
     }
 }
 
@@ -345,11 +332,13 @@ pub fn writeSymbolicC(
 ) !void {
     var file = try std.Io.Dir.cwd().createFile(io, out_path, .{ .truncate = true });
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var writer = file.writer(io, &file_buffer);
 
     var redef_file = try std.Io.Dir.cwd().createFile(io, redef_path, .{ .truncate = true });
     defer redef_file.close(io);
 
-    try file.writeStreamingAll(io,
+    try writer.interface.writeAll(
         \\#include <stdint.h>
         \\#include <stddef.h>
         \\#include <stdlib.h>
@@ -360,31 +349,32 @@ pub fn writeSymbolicC(
 
     const fwd_decl = try std.fmt.allocPrint(allocator, "int {s}(const uint8_t *data, size_t size);\n\n", .{entry_name});
     defer allocator.free(fwd_decl);
-    try file.writeStreamingAll(io, fwd_decl);
+    try writer.interface.writeAll(fwd_decl);
 
     const globals_size_define = try std.fmt.allocPrint(allocator, "#define ABSOLUTION_GLOBALS_SIZE {d}\n", .{needed_bytes});
     defer allocator.free(globals_size_define);
-    try file.writeStreamingAll(io, globals_size_define);
+    try writer.interface.writeAll(globals_size_define);
 
     const apdu_size_define = try std.fmt.allocPrint(allocator, "#define ABSOLUTION_APDU_SIZE {d}\n\n", .{apdu_size});
     defer allocator.free(apdu_size_define);
-    try file.writeStreamingAll(io, apdu_size_define);
+    try writer.interface.writeAll(apdu_size_define);
 
     for (func_symbols) |sym| {
         const func_decl = try std.fmt.allocPrint(allocator, "extern void {s}(void);\n", .{sym});
         defer allocator.free(func_decl);
-        try file.writeStreamingAll(io, func_decl);
+        try writer.interface.writeAll(func_decl);
     }
-    if (func_symbols.len > 0) try file.writeStreamingAll(io, "\n");
+    if (func_symbols.len > 0) try writer.interface.writeAll("\n");
 
-    try emitGlobalStorage(allocator, io, globals, &file, &redef_file);
+    try emitGlobalStorage(allocator, globals, &writer.interface, io, &redef_file);
 
-    try file.writeStreamingAll(io, "\n");
+    try writer.interface.writeAll("\n");
 
-    try emitDomainTables(io, globals, &file);
-    try emitSampler(allocator, io, globals, &file, skip_pointer_fields);
-    try emitChecker(allocator, io, globals, &file);
-    try emitSymbolicEntrypoint(allocator, io, &file, entry_name, post_check);
+    try emitDomainTables(globals, &writer.interface);
+    try emitSampler(allocator, globals, &writer.interface, skip_pointer_fields);
+    try emitChecker(allocator, globals, &writer.interface);
+    try emitSymbolicEntrypoint(allocator, &writer.interface, entry_name, post_check);
+    try writer.interface.flush();
 }
 
 /// Emit `sample_invariant()` — reads fuzzer input bytes and hydrates globals
@@ -399,17 +389,17 @@ pub fn writeSymbolicC(
 /// driver's: a symbolic test case replays on the fuzzer build unchanged.
 /// Explicitly-constrained pointer sets (domain `.pointers`) are still sampled,
 /// since those pick from valid, named targets.
-fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser.Global, file: *std.Io.File, skip_pointers: bool) !void {
+fn emitSampler(allocator: std.mem.Allocator, globals: []const Parser.Global, writer: *std.Io.Writer, skip_pointers: bool) !void {
     var num_buf: [64]u8 = undefined;
     var bytes_buf: [64]u8 = undefined;
 
     var value_idx: usize = 0;
     var wval_idx: usize = 0;
     var ptr_idx: usize = 0;
-    try file.writeStreamingAll(io, "ptrdiff_t sample_invariant(const uint8_t *data, size_t size) {\n");
-    try file.writeStreamingAll(io, "    size_t off = 0;\n");
-    try file.writeStreamingAll(io, "    const size_t needed = ABSOLUTION_GLOBALS_SIZE ;\n");
-    try file.writeStreamingAll(io, "    if (size < needed) return -1;\n");
+    try writer.writeAll("ptrdiff_t sample_invariant(const uint8_t *data, size_t size) {\n");
+    try writer.writeAll("    size_t off = 0;\n");
+    try writer.writeAll("    const size_t needed = ABSOLUTION_GLOBALS_SIZE ;\n");
+    try writer.writeAll("    if (size < needed) return -1;\n");
 
     for (globals) |g| {
         const global_dims_len = g.dims.len;
@@ -427,10 +417,10 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
         // Access via mangled name
         const memset_dst = try std.fmt.bufPrint(&memset_dst_buf, "{s}", .{mangled});
         const memset_size = try std.fmt.bufPrint(&memset_size_buf, "sizeof({s})", .{mangled});
-        try emitMemset(io, file, 1, memset_dst, "0", memset_size);
+        try emitMemset(writer, 1, memset_dst, "0", memset_size);
 
         // Open global loops once per global.
-        var loop_stack: LoopStack = .init(io, file, 1);
+        var loop_stack: LoopStack = .init(writer, 1);
         for (g.dims, 0..) |d, i| {
             try loop_stack.openLoop(d, i);
         }
@@ -456,36 +446,36 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                 wval_idx += 1;
 
                 if (vals.len > 1) {
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "size_t idx_");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, " = data[off] % ");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("size_t idx_");
+                    try writer.writeAll(label);
+                    try writer.writeAll(" = data[off] % ");
                     const count_str = try std.fmt.bufPrint(&num_buf, "{d}", .{vals.len});
-                    try file.writeStreamingAll(io, count_str);
-                    try file.writeStreamingAll(io, ";\n");
+                    try writer.writeAll(count_str);
+                    try writer.writeAll(";\n");
                 }
 
                 if (ir.isWholeFieldDense(f)) {
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, &.{}, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(dst_expr);
                     const blob_str = try std.fmt.bufPrint(&bytes_buf, "{d}", .{ir.wholeFieldBytes(f)});
 
                     if (vals.len > 1) {
                         var src_buf: [256]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[idx_{s} * {s}_BLOB_BYTES]", .{ label, label, label });
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, blob_str);
+                        try emitMemcpy(writer, current_depth, dst_expr, src, blob_str);
                     } else {
                         var src_buf: [256]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[0]", .{label});
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, blob_str);
+                        try emitMemcpy(writer, current_depth, dst_expr, src, blob_str);
                     }
                 } else {
                     const src_base = if (vals.len > 1)
-                        try std.fmt.allocPrint(allocator, "idx_{s} * {s}_BLOB_BYTES", .{ label, label })
+                        try allocator.print("idx_{s} * {s}_BLOB_BYTES", .{ label, label })
                     else
-                        try std.fmt.allocPrint(allocator, "0", .{});
+                        try allocator.print("0", .{});
                     defer allocator.free(src_base);
 
                     for (f.dims, 0..) |d, fi| {
@@ -496,7 +486,7 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
 
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, f.dims, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(dst_expr);
 
                     var blob_off_buf: [256]u8 = undefined;
@@ -506,13 +496,13 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     const src = try std.fmt.bufPrint(&src_buf, "&{s}[{s}]", .{ label, blob_off_expr });
 
                     const eb_str = try std.fmt.bufPrint(&bytes_buf, "{d}", .{elem_bytes});
-                    try emitMemcpy(io, file, inner_depth, dst_expr, src, eb_str);
+                    try emitMemcpy(writer, inner_depth, dst_expr, src, eb_str);
 
                     try loop_stack.closeLoops(field_dims_len);
                 }
 
                 if (vals.len > 1) {
-                    try incrementOffset(io, file, current_depth, "1");
+                    try incrementOffset(writer, current_depth, "1");
                 }
                 continue;
             }
@@ -528,14 +518,14 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
             );
             defer allocator.free(offset_expr);
 
-            const dst_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+            const dst_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
             defer allocator.free(dst_expr);
 
             const current_depth = loop_stack.depth();
             switch (f.domain) {
                 .top => {
-                    if (!leave_null) try emitMemcpy(io, file, current_depth, dst_expr, "&data[off]", bytes_str);
-                    try incrementOffset(io, file, current_depth, bytes_str);
+                    if (!leave_null) try emitMemcpy(writer, current_depth, dst_expr, "&data[off]", bytes_str);
+                    try incrementOffset(writer, current_depth, bytes_str);
                 },
                 .values => |vals| {
                     if (vals.len == 0) {
@@ -547,22 +537,22 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     value_idx += 1;
 
                     if (vals.len > 1) {
-                        try writeIndent(io, file, current_depth);
-                        try file.writeStreamingAll(io, "size_t idx_");
-                        try file.writeStreamingAll(io, label);
-                        try file.writeStreamingAll(io, " = data[off] % ");
+                        try writeIndent(writer, current_depth);
+                        try writer.writeAll("size_t idx_");
+                        try writer.writeAll(label);
+                        try writer.writeAll(" = data[off] % ");
                         const count_str = try std.fmt.bufPrint(&num_buf, "{d}", .{vals.len});
-                        try file.writeStreamingAll(io, count_str);
-                        try file.writeStreamingAll(io, ";\n");
+                        try writer.writeAll(count_str);
+                        try writer.writeAll(";\n");
 
                         var src_buf: [256]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[idx_{s} * {s}]", .{ label, label, bytes_str });
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, bytes_str);
-                        try incrementOffset(io, file, current_depth, "1");
+                        try emitMemcpy(writer, current_depth, dst_expr, src, bytes_str);
+                        try incrementOffset(writer, current_depth, "1");
                     } else {
                         var src_buf: [256]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[0]", .{label});
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, bytes_str);
+                        try emitMemcpy(writer, current_depth, dst_expr, src, bytes_str);
                     }
                 },
                 .whole_values => unreachable,
@@ -576,22 +566,22 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     ptr_idx += 1;
 
                     if (ptrs.len > 1) {
-                        try writeIndent(io, file, current_depth);
-                        try file.writeStreamingAll(io, "size_t idx_");
-                        try file.writeStreamingAll(io, ptr_label);
-                        try file.writeStreamingAll(io, " = data[off] % ");
+                        try writeIndent(writer, current_depth);
+                        try writer.writeAll("size_t idx_");
+                        try writer.writeAll(ptr_label);
+                        try writer.writeAll(" = data[off] % ");
                         const count_str = try std.fmt.bufPrint(&num_buf, "{d}", .{ptrs.len});
-                        try file.writeStreamingAll(io, count_str);
-                        try file.writeStreamingAll(io, ";\n");
+                        try writer.writeAll(count_str);
+                        try writer.writeAll(";\n");
 
                         var src_buf: [128]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[idx_{s}]", .{ ptr_label, ptr_label });
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, bytes_str);
-                        try incrementOffset(io, file, current_depth, "1");
+                        try emitMemcpy(writer, current_depth, dst_expr, src, bytes_str);
+                        try incrementOffset(writer, current_depth, "1");
                     } else {
                         var src_buf: [128]u8 = undefined;
                         const src = try std.fmt.bufPrint(&src_buf, "&{s}[0]", .{ptr_label});
-                        try emitMemcpy(io, file, current_depth, dst_expr, src, bytes_str);
+                        try emitMemcpy(writer, current_depth, dst_expr, src, bytes_str);
                     }
                 },
             }
@@ -604,18 +594,18 @@ fn emitSampler(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
         try loop_stack.closeLoops(global_dims_len);
     }
 
-    try file.writeStreamingAll(io, "    return off;\n}\n\n");
+    try writer.writeAll("    return off;\n}\n\n");
 }
 
 /// Emit the checker that enforces invariants: padding zeroed, and constrained
 /// domains (.values, .pointers) still valid after the harness run.
-fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser.Global, file: *std.Io.File) !void {
+fn emitChecker(allocator: std.mem.Allocator, globals: []const Parser.Global, writer: *std.Io.Writer) !void {
     var bytes_buf: [64]u8 = undefined;
     var value_idx: usize = 0;
     var wval_idx: usize = 0;
     var ptr_idx: usize = 0;
 
-    try file.writeStreamingAll(io, "int check_invariant(void) {\n");
+    try writer.writeAll("int check_invariant(void) {\n");
 
     for (globals) |g| {
         const global_dims_len = g.dims.len;
@@ -627,7 +617,7 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
         defer allocator.free(mangled);
 
         // Open global loops once per global.
-        var loop_stack: LoopStack = .init(io, file, 1);
+        var loop_stack: LoopStack = .init(writer, 1);
         for (g.dims, 0..) |d, i| {
             try loop_stack.openLoop(d, i);
         }
@@ -649,18 +639,18 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                 const offset_expr = try emitOffsetCalc(allocator, g.dims, f.dims, @intCast(f.offset_bits / 8));
                 defer allocator.free(offset_expr);
 
-                try writeIndent(io, file, current_depth);
-                try file.writeStreamingAll(io, "for (size_t i = 0; i < ");
-                try file.writeStreamingAll(io, bytes_str);
-                try file.writeStreamingAll(io, "; i++) {\n");
-                try writeIndent(io, file, current_depth + 1);
-                try file.writeStreamingAll(io, "if (");
-                try file.writeStreamingAll(io, mangled);
-                try file.writeStreamingAll(io, "[");
-                try file.writeStreamingAll(io, offset_expr);
-                try file.writeStreamingAll(io, " + i] != 0) return -1;\n");
-                try writeIndent(io, file, current_depth);
-                try file.writeStreamingAll(io, "}\n");
+                try writeIndent(writer, current_depth);
+                try writer.writeAll("for (size_t i = 0; i < ");
+                try writer.writeAll(bytes_str);
+                try writer.writeAll("; i++) {\n");
+                try writeIndent(writer, current_depth + 1);
+                try writer.writeAll("if (");
+                try writer.writeAll(mangled);
+                try writer.writeAll("[");
+                try writer.writeAll(offset_expr);
+                try writer.writeAll(" + i] != 0) return -1;\n");
+                try writeIndent(writer, current_depth);
+                try writer.writeAll("}\n");
 
                 try loop_stack.closeLoops(field_dims_len);
                 continue;
@@ -680,45 +670,45 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, &.{}, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
 
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "{\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "int found = 0;\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "for (size_t vi = 0; vi < ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_COUNT; vi++) {\n");
-                    try writeIndent(io, file, current_depth + 2);
-                    try file.writeStreamingAll(io, "if (memcmp(&");
-                    try file.writeStreamingAll(io, mangled);
-                    try file.writeStreamingAll(io, "[");
-                    try file.writeStreamingAll(io, offset_expr);
-                    try file.writeStreamingAll(io, "], &");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "[vi * ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BLOB_BYTES], ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BLOB_BYTES) == 0) { found = 1; break; }\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "}\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "if (!found) return -1;\n");
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "}\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("{\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("int found = 0;\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("for (size_t vi = 0; vi < ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_COUNT; vi++) {\n");
+                    try writeIndent(writer, current_depth + 2);
+                    try writer.writeAll("if (memcmp(&");
+                    try writer.writeAll(mangled);
+                    try writer.writeAll("[");
+                    try writer.writeAll(offset_expr);
+                    try writer.writeAll("], &");
+                    try writer.writeAll(label);
+                    try writer.writeAll("[vi * ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BLOB_BYTES], ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BLOB_BYTES) == 0) { found = 1; break; }\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("}\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("if (!found) return -1;\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("}\n");
                 } else {
                     const blob_bytes = ir.wholeFieldBytes(f);
                     const blob_str = try std.fmt.bufPrint(&bytes_buf, "{d}", .{blob_bytes});
                     const elem_bytes = ir.elementBytes(f);
 
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "{\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("{\n");
 
                     // Declare a local buffer and gather strided elements into it.
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "uint8_t wvbuf[");
-                    try file.writeStreamingAll(io, blob_str);
-                    try file.writeStreamingAll(io, "];\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("uint8_t wvbuf[");
+                    try writer.writeAll(blob_str);
+                    try writer.writeAll("];\n");
 
                     for (f.dims, 0..) |d, fi| {
                         const i = global_dims_len + fi;
@@ -728,7 +718,7 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
 
                     const offset_expr = try emitOffsetCalc(allocator, g.dims, f.dims, @intCast(f.offset_bits / 8));
                     defer allocator.free(offset_expr);
-                    const src_expr = try std.fmt.allocPrint(allocator, "&{s}[{s}]", .{ mangled, offset_expr });
+                    const src_expr = try allocator.print("&{s}[{s}]", .{ mangled, offset_expr });
                     defer allocator.free(src_expr);
 
                     var blob_off_buf: [256]u8 = undefined;
@@ -738,30 +728,30 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
 
                     var eb_buf: [64]u8 = undefined;
                     const eb_str_2 = try std.fmt.bufPrint(&eb_buf, "{d}", .{elem_bytes});
-                    try emitMemcpy(io, file, gather_depth, dst_expr, src_expr, eb_str_2);
+                    try emitMemcpy(writer, gather_depth, dst_expr, src_expr, eb_str_2);
 
                     try loop_stack.closeLoops(field_dims_len);
 
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "int found = 0;\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "for (size_t vi = 0; vi < ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_COUNT; vi++) {\n");
-                    try writeIndent(io, file, current_depth + 2);
-                    try file.writeStreamingAll(io, "if (memcmp(wvbuf, &");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "[vi * ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BLOB_BYTES], ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BLOB_BYTES) == 0) { found = 1; break; }\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "}\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "if (!found) return -1;\n");
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "}\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("int found = 0;\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("for (size_t vi = 0; vi < ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_COUNT; vi++) {\n");
+                    try writeIndent(writer, current_depth + 2);
+                    try writer.writeAll("if (memcmp(wvbuf, &");
+                    try writer.writeAll(label);
+                    try writer.writeAll("[vi * ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BLOB_BYTES], ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BLOB_BYTES) == 0) { found = 1; break; }\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("}\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("if (!found) return -1;\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("}\n");
                 }
                 continue;
             }
@@ -788,32 +778,32 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     const label = try std.fmt.bufPrint(&label_buf, "FM_VAL_{d}", .{value_idx});
                     value_idx += 1;
 
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "{\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "int found = 0;\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "for (size_t vi = 0; vi < ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_COUNT; vi++) {\n");
-                    try writeIndent(io, file, current_depth + 2);
-                    try file.writeStreamingAll(io, "if (memcmp(&");
-                    try file.writeStreamingAll(io, mangled);
-                    try file.writeStreamingAll(io, "[");
-                    try file.writeStreamingAll(io, offset_expr);
-                    try file.writeStreamingAll(io, "], &");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "[vi * ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BYTES], ");
-                    try file.writeStreamingAll(io, label);
-                    try file.writeStreamingAll(io, "_BYTES) == 0) { found = 1; break; }\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "}\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "if (!found) return -1;\n");
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "}\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("{\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("int found = 0;\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("for (size_t vi = 0; vi < ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_COUNT; vi++) {\n");
+                    try writeIndent(writer, current_depth + 2);
+                    try writer.writeAll("if (memcmp(&");
+                    try writer.writeAll(mangled);
+                    try writer.writeAll("[");
+                    try writer.writeAll(offset_expr);
+                    try writer.writeAll("], &");
+                    try writer.writeAll(label);
+                    try writer.writeAll("[vi * ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BYTES], ");
+                    try writer.writeAll(label);
+                    try writer.writeAll("_BYTES) == 0) { found = 1; break; }\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("}\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("if (!found) return -1;\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("}\n");
                 },
                 .pointers => |ptrs| {
                     if (ptrs.len == 0) {
@@ -824,32 +814,32 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
                     const ptr_label = try std.fmt.bufPrint(&ptr_label_buf, "FM_PTR_{d}", .{ptr_idx});
                     ptr_idx += 1;
 
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "{\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "void *current;\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "memcpy(&current, &");
-                    try file.writeStreamingAll(io, mangled);
-                    try file.writeStreamingAll(io, "[");
-                    try file.writeStreamingAll(io, offset_expr);
-                    try file.writeStreamingAll(io, "], sizeof(void *));\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "int found = 0;\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "for (size_t pi = 0; pi < ");
-                    try file.writeStreamingAll(io, ptr_label);
-                    try file.writeStreamingAll(io, "_COUNT; pi++) {\n");
-                    try writeIndent(io, file, current_depth + 2);
-                    try file.writeStreamingAll(io, "if (current == ");
-                    try file.writeStreamingAll(io, ptr_label);
-                    try file.writeStreamingAll(io, "[pi]) { found = 1; break; }\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "}\n");
-                    try writeIndent(io, file, current_depth + 1);
-                    try file.writeStreamingAll(io, "if (!found) return -1;\n");
-                    try writeIndent(io, file, current_depth);
-                    try file.writeStreamingAll(io, "}\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("{\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("void *current;\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("memcpy(&current, &");
+                    try writer.writeAll(mangled);
+                    try writer.writeAll("[");
+                    try writer.writeAll(offset_expr);
+                    try writer.writeAll("], sizeof(void *));\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("int found = 0;\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("for (size_t pi = 0; pi < ");
+                    try writer.writeAll(ptr_label);
+                    try writer.writeAll("_COUNT; pi++) {\n");
+                    try writeIndent(writer, current_depth + 2);
+                    try writer.writeAll("if (current == ");
+                    try writer.writeAll(ptr_label);
+                    try writer.writeAll("[pi]) { found = 1; break; }\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("}\n");
+                    try writeIndent(writer, current_depth + 1);
+                    try writer.writeAll("if (!found) return -1;\n");
+                    try writeIndent(writer, current_depth);
+                    try writer.writeAll("}\n");
                 },
             }
 
@@ -861,15 +851,15 @@ fn emitChecker(allocator: std.mem.Allocator, io: std.Io, globals: []const Parser
         try loop_stack.closeLoops(global_dims_len);
     }
 
-    try file.writeStreamingAll(io, "    return 0;\n");
-    try file.writeStreamingAll(io, "}\n\n");
+    try writer.writeAll("    return 0;\n");
+    try writer.writeAll("}\n\n");
 }
 
 /// Emit the libFuzzer entrypoint that wires sampling, harness, and checks.
 /// Without `post_check` the harness may leave the globals outside the sampled
 /// domain (e.g. a multi-step session that drives the app forward).
-fn emitEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, entry_name: []const u8, post_check: bool) !void {
-    try file.writeStreamingAll(io,
+fn emitEntrypoint(allocator: std.mem.Allocator, writer: *std.Io.Writer, entry_name: []const u8, post_check: bool) !void {
+    try writer.writeAll(
         \\int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         \\    ptrdiff_t consumed = sample_invariant(data, size);
         \\    if (consumed < 0) return 0;
@@ -878,12 +868,12 @@ fn emitEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, 
         \\
     );
 
-    const call_line = try std.fmt.allocPrint(allocator, "    int res = {s}(data, size);\n", .{entry_name});
+    const call_line = try allocator.print("    int res = {s}(data, size);\n", .{entry_name});
     defer allocator.free(call_line);
-    try file.writeStreamingAll(io, call_line);
+    try writer.writeAll(call_line);
 
     if (post_check) {
-        try file.writeStreamingAll(io,
+        try writer.writeAll(
             \\    if (res == -1) return 0;
             \\    if (check_invariant() != 0) {
             \\        fprintf(stderr, "absolution: invariant violated\n");
@@ -893,7 +883,7 @@ fn emitEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, 
             \\}
         );
     } else {
-        try file.writeStreamingAll(io,
+        try writer.writeAll(
             \\    (void)res;
             \\    return 0;
             \\}
@@ -908,8 +898,8 @@ fn emitEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, 
 /// (`klee_make_symbolic` under `-DABSOLUTION_KLEE`; a plain build reads it from
 /// stdin instead), reuses `sample_invariant` to hydrate the constrained globals,
 /// then passes the trailing (symbolic) APDU bytes to the harness.
-fn emitSymbolicEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.Io.File, entry_name: []const u8, post_check: bool) !void {
-    try file.writeStreamingAll(io,
+fn emitSymbolicEntrypoint(allocator: std.mem.Allocator, writer: *std.Io.Writer, entry_name: []const u8, post_check: bool) !void {
+    try writer.writeAll(
         \\#if defined(ABSOLUTION_KLEE)
         \\void klee_make_symbolic(void *addr, unsigned long nbytes, const char *name);
         \\#define SYM_MAKE_SYMBOLIC(p, n) klee_make_symbolic((p), (n), "absolution_sym_input")
@@ -954,10 +944,10 @@ fn emitSymbolicEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.I
 
     const call_line = try std.fmt.allocPrint(allocator, "    int res = {s}(absolution_sym_input + (size_t)consumed, ABSOLUTION_APDU_SIZE);\n", .{entry_name});
     defer allocator.free(call_line);
-    try file.writeStreamingAll(io, call_line);
+    try writer.writeAll(call_line);
 
     if (post_check) {
-        try file.writeStreamingAll(io,
+        try writer.writeAll(
             \\    /* Same post-condition as the fuzzer entry: -1 means the input was
             \\     * rejected before the app state could change. */
             \\    if (res != -1 && check_invariant() != 0) {
@@ -967,9 +957,9 @@ fn emitSymbolicEntrypoint(allocator: std.mem.Allocator, io: std.Io, file: *std.I
             \\
         );
     } else {
-        try file.writeStreamingAll(io, "    (void)res;\n");
+        try writer.writeAll("    (void)res;\n");
     }
-    try file.writeStreamingAll(io,
+    try writer.writeAll(
         \\}
         \\
         \\int main(void) {
@@ -1040,9 +1030,12 @@ test "writeIndent outputs correct spaces" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try writeIndent(io, &file, 2);
-    try file.writeStreamingAll(io, "x");
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try writeIndent(&file_writer.interface, 2);
+    try file_writer.interface.writeAll("x");
     var buf: [64]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expectEqualStrings("        x", out);
 }
@@ -1053,8 +1046,11 @@ test "emitMemset generates correct output" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitMemset(io, &file, 1, "dst", "0", "sizeof(x)");
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitMemset(&file_writer.interface, 1, "dst", "0", "sizeof(x)");
     var buf: [256]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expectEqualStrings("    memset(dst, 0, sizeof(x));\n", out);
 }
@@ -1065,8 +1061,11 @@ test "emitMemcpy generates correct output" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitMemcpy(io, &file, 0, "a", "b", "4");
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitMemcpy(&file_writer.interface, 0, "a", "b", "4");
     var buf: [256]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expectEqualStrings("memcpy(a, b, 4);\n", out);
 }
@@ -1077,8 +1076,11 @@ test "incrementOffset generates correct output" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try incrementOffset(io, &file, 1, "8");
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try incrementOffset(&file_writer.interface, 1, "8");
     var buf: [256]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expectEqualStrings("    off += 8;\n", out);
 }
@@ -1089,13 +1091,16 @@ test "LoopStack open and close loops" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    var ls = LoopStack.init(io, &file, 1);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    var ls = LoopStack.init(&file_writer.interface, 1);
     try std.testing.expectEqual(@as(usize, 1), ls.depth());
     try ls.openLoop(.{ .len = 3, .stride_bytes = 4 }, 0);
     try std.testing.expectEqual(@as(usize, 2), ls.depth());
     try ls.closeLoops(1);
     try std.testing.expectEqual(@as(usize, 1), ls.depth());
     var buf: [512]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 3; i0++)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "}") != null);
@@ -1111,6 +1116,8 @@ test "emitDomainTables with .values field" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1125,8 +1132,9 @@ test "emitDomainTables with .values field" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitDomainTables(io, globals, &file);
+    try emitDomainTables(globals, &file_writer.interface);
     var buf: [2048]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_VAL_0") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "0xAA") != null);
@@ -1140,6 +1148,8 @@ test "emitDomainTables with .whole_values field" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".b",
         .bit_width = 8,
@@ -1155,8 +1165,9 @@ test "emitDomainTables with .whole_values field" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitDomainTables(io, globals, &file);
+    try emitDomainTables(globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_WVAL_0") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_WVAL_0_COUNT 2") != null);
@@ -1169,6 +1180,8 @@ test "emitDomainTables with .pointers field" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".fp",
         .bit_width = 64,
@@ -1183,8 +1196,9 @@ test "emitDomainTables with .pointers field" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitDomainTables(io, globals, &file);
+    try emitDomainTables(globals, &file_writer.interface);
     var buf: [2048]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_PTR_0") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "&handler_a") != null);
@@ -1197,6 +1211,8 @@ test "emitDomainTables skips padding fields" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".pad0",
         .bit_width = 8,
@@ -1211,8 +1227,9 @@ test "emitDomainTables skips padding fields" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitDomainTables(io, globals, &file);
+    try emitDomainTables(globals, &file_writer.interface);
     var buf: [256]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expectEqual(@as(usize, 0), out.len);
 }
@@ -1224,6 +1241,8 @@ test "emitSampler generates sample_invariant for .top field" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 32,
@@ -1238,8 +1257,9 @@ test "emitSampler generates sample_invariant for .top field" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "sample_invariant") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "memset(g, 0, sizeof(g))") != null);
@@ -1255,6 +1275,8 @@ test "emitSampler with .values domain" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1269,8 +1291,9 @@ test "emitSampler with .values domain" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "idx_FM_VAL_0 = data[off] % 2") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "off += 1") != null);
@@ -1283,6 +1306,8 @@ test "emitSampler with .whole_values multi-candidate" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".b",
         .bit_width = 8,
@@ -1298,8 +1323,9 @@ test "emitSampler with .whole_values multi-candidate" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "idx_FM_WVAL_0 = data[off] % 2") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_WVAL_0_BLOB_BYTES") != null);
@@ -1316,6 +1342,8 @@ test "emitSampler with .whole_values singleton uses no selector byte" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".b",
         .bit_width = 8,
@@ -1331,8 +1359,9 @@ test "emitSampler with .whole_values singleton uses no selector byte" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "&FM_WVAL_0[0]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "idx_FM_WVAL_0") == null);
@@ -1346,6 +1375,8 @@ test "emitSampler with strided .whole_values scatters elements" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".items.b",
         .bit_width = 8,
@@ -1361,8 +1392,9 @@ test "emitSampler with strided .whole_values scatters elements" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "idx_FM_WVAL_0 = data[off] % 2") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 4; i0++)") != null);
@@ -1377,6 +1409,8 @@ test "emitSampler with strided .whole_values singleton scatters without selector
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".items.b",
         .bit_width = 8,
@@ -1392,8 +1426,9 @@ test "emitSampler with strided .whole_values singleton scatters without selector
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 4; i0++)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "memcpy(&pkt[0 + i0 * 4], &FM_WVAL_0[0 + i0 * 1], 1)") != null);
@@ -1408,6 +1443,8 @@ test "emitSampler with .pointers domain" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".fp",
         .bit_width = 64,
@@ -1422,8 +1459,9 @@ test "emitSampler with .pointers domain" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "&FM_PTR_0[0]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "idx_FM_PTR_0") == null);
@@ -1455,8 +1493,11 @@ test "emitSampler skips pointer-typed .top field when skip_pointers set" {
     // but its 8 input bytes are still skipped so the layout matches.
     var file_skip = try createTmpFile(&tmp, "skip.c");
     defer file_skip.close(io);
-    try emitSampler(alloc, io, globals, &file_skip, true);
+    var file_skip_buffer: [4096]u8 = undefined;
+    var file_skip_writer = file_skip.writer(io, &file_skip_buffer);
+    try emitSampler(alloc, globals, &file_skip_writer.interface, true);
     var buf_skip: [4096]u8 = undefined;
+    try file_skip_writer.interface.flush();
     const out_skip = try readTmpFile(&tmp, "skip.c", &buf_skip);
     try std.testing.expect(std.mem.indexOf(u8, out_skip, "memset(g, 0, sizeof(g))") != null);
     try std.testing.expect(std.mem.indexOf(u8, out_skip, "memcpy") == null);
@@ -1465,8 +1506,11 @@ test "emitSampler skips pointer-typed .top field when skip_pointers set" {
     // skip_pointers = false: pointer field is sampled like any .top field.
     var file_keep = try createTmpFile(&tmp, "keep.c");
     defer file_keep.close(io);
-    try emitSampler(alloc, io, globals, &file_keep, false);
+    var file_keep_buffer: [4096]u8 = undefined;
+    var file_keep_writer = file_keep.writer(io, &file_keep_buffer);
+    try emitSampler(alloc, globals, &file_keep_writer.interface, false);
     var buf_keep: [4096]u8 = undefined;
+    try file_keep_writer.interface.flush();
     const out_keep = try readTmpFile(&tmp, "keep.c", &buf_keep);
     try std.testing.expect(std.mem.indexOf(u8, out_keep, "memcpy(&g[0], &data[off], 8)") != null);
 }
@@ -1494,8 +1538,11 @@ test "emitSampler keeps constrained .pointers field even when skip_pointers set"
     }};
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitSampler(alloc, io, globals, &file, true);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitSampler(alloc, globals, &file_writer.interface, true);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     // Explicit valid-target pointer sets are still sampled.
     try std.testing.expect(std.mem.indexOf(u8, out, "&FM_PTR_0[0]") != null);
@@ -1508,6 +1555,8 @@ test "emitSampler skips padding fields" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".pad0",
         .bit_width = 24,
@@ -1522,8 +1571,9 @@ test "emitSampler skips padding fields" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "memcpy") == null);
 }
@@ -1535,6 +1585,8 @@ test "emitSampler with static global uses mangled name" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1549,8 +1601,9 @@ test "emitSampler with static global uses mangled name" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "src_a_c_var") != null);
 }
@@ -1562,6 +1615,8 @@ test "emitChecker generates padding zero-check" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".pad0",
         .offset_bits = 8,
@@ -1577,8 +1632,9 @@ test "emitChecker generates padding zero-check" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "check_invariant") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "!= 0) return -1") != null);
@@ -1592,6 +1648,8 @@ test "emitChecker generates .whole_values validation" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".b",
         .bit_width = 8,
@@ -1607,8 +1665,9 @@ test "emitChecker generates .whole_values validation" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_WVAL_0_COUNT") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_WVAL_0_BLOB_BYTES") != null);
@@ -1622,6 +1681,8 @@ test "emitChecker generates strided .whole_values gather-then-compare" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".items.b",
         .bit_width = 8,
@@ -1637,8 +1698,9 @@ test "emitChecker generates strided .whole_values gather-then-compare" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "uint8_t wvbuf[4]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 4; i0++)") != null);
@@ -1654,6 +1716,8 @@ test "emitChecker generates .values validation" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1668,8 +1732,9 @@ test "emitChecker generates .values validation" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_VAL_0_COUNT") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "memcmp") != null);
@@ -1683,6 +1748,8 @@ test "emitChecker generates .pointers validation" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".fp",
         .bit_width = 64,
@@ -1697,8 +1764,9 @@ test "emitChecker generates .pointers validation" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "FM_PTR_0_COUNT") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "void *current") != null);
@@ -1712,6 +1780,8 @@ test "emitChecker skips unaligned bitfield offsets" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".bf",
         .offset_bits = 3,
@@ -1727,8 +1797,9 @@ test "emitChecker skips unaligned bitfield offsets" {
         .dims = &.{},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "memcpy") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "memcmp") == null);
@@ -1741,8 +1812,11 @@ test "emitEntrypoint generates LLVMFuzzerTestOneInput" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitEntrypoint(alloc, io, &file, "MyHarness", true);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitEntrypoint(alloc, &file_writer.interface, "MyHarness", true);
     var buf: [2048]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "LLVMFuzzerTestOneInput") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "sample_invariant") != null);
@@ -1757,8 +1831,11 @@ test "emitEntrypoint without post_check skips check_invariant" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitEntrypoint(alloc, io, &file, "MyHarness", false);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitEntrypoint(alloc, &file_writer.interface, "MyHarness", false);
     var buf: [2048]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "MyHarness(data, size)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "check_invariant()") == null);
@@ -1879,6 +1956,8 @@ test "emitSampler with global array dims opens loops" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1893,8 +1972,9 @@ test "emitSampler with global array dims opens loops" {
         .dims = &.{.{ .len = 10, .stride_bytes = 3 }},
         .fields = fields,
     }};
-    try emitSampler(alloc, io, globals, &file, false);
+    try emitSampler(alloc, globals, &file_writer.interface, false);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 10; i0++)") != null);
 }
@@ -1906,6 +1986,8 @@ test "emitChecker with global array dims opens loops" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
     const fields: []Parser.Field = @constCast(&[_]Parser.Field{.{
         .name = ".x",
         .bit_width = 8,
@@ -1920,8 +2002,9 @@ test "emitChecker with global array dims opens loops" {
         .dims = &.{.{ .len = 10, .stride_bytes = 3 }},
         .fields = fields,
     }};
-    try emitChecker(alloc, io, globals, &file);
+    try emitChecker(alloc, globals, &file_writer.interface);
     var buf: [4096]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "for (size_t i0 = 0; i0 < 10; i0++)") != null);
 }
@@ -1937,8 +2020,11 @@ test "emitSymbolicEntrypoint generates main + klee_make_symbolic" {
     defer tmp.cleanup();
     var file = try createTmpFile(&tmp, "t.c");
     defer file.close(io);
-    try emitSymbolicEntrypoint(alloc, io, &file, "MyHarness", true);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
+    try emitSymbolicEntrypoint(alloc, &file_writer.interface, "MyHarness", true);
     var buf: [8192]u8 = undefined;
+    try file_writer.interface.flush();
     const out = try readTmpFile(&tmp, "t.c", &buf);
     try std.testing.expect(std.mem.indexOf(u8, out, "void AbsolutionSymbolicTestOneInput(void)") != null);
     // The hook must run before the globals are sampled from the prefix.

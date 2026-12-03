@@ -58,9 +58,7 @@ pub fn build(b: *std.Build) void {
 
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const mod_tests = b.addTest(.{
         .root_module = mod,
@@ -111,16 +109,15 @@ pub fn install_zig_cc_sysroot_headers(b: *std.Build) void {
     // We preserve this layout under `zig-out/lib/...` so the runtime can add
     // these directories in the same order without depending on the host.
 
-    const zig_include_dir = b.graph.zig_lib_directory.join(b.allocator, &.{"include"}) catch unreachable;
+    const zig_lib = std.Build.LazyPath.zig_lib;
     b.installDirectory(.{
-        .source_dir = .{ .cwd_relative = zig_include_dir },
+        .source_dir = zig_lib.path(b, "include"),
         .install_dir = .prefix,
         .install_subdir = "lib/include",
     });
 
-    const zig_libc_include_dir = b.graph.zig_lib_directory.join(b.allocator, &.{"libc/include"}) catch unreachable;
     b.installDirectory(.{
-        .source_dir = .{ .cwd_relative = zig_libc_include_dir },
+        .source_dir = zig_lib.path(b, "libc/include"),
         .install_dir = .prefix,
         .install_subdir = "lib/libc/include",
     });

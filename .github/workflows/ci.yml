@@ -23,10 +23,10 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest]
-        optimize: [ReleaseSafe, ReleaseFast]
+        optimize: [safe, fast]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Ledger-Donjon/absolution/.github/actions/setup-zig@main
       - run: zig build -Doptimize=${{ matrix.optimize }}
-      - run: zig run scripts/integration.zig  
+      - run: zig run scripts/integration.zig -- --binary zig-out/bin/absolution

@@ -9,6 +9,8 @@
 //!
 //! Run a single test (substring match on test id):
 //!            zig run scripts/integration.zig -- simple_struct
+//! Run an existing binary:
+//!            zig run scripts/integration.zig -- --binary zig-out/bin/absolution
 
 const std = @import("std");
 
@@ -26,17 +28,35 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
 
-    // 0. Parse optional filter from argv
+    // 0. Parse optional filter and binary path from argv
     const process_args = try init.minimal.args.toSlice(arena);
-    const filter: ?[]const u8 = if (process_args.len > 1) process_args[1] else null;
+    var filter: ?[]const u8 = null;
+    var binary_path: []const u8 = "zig-out/bin/absolution";
+    var build = true;
+    var arg_index: usize = 1;
+    while (arg_index < process_args.len) : (arg_index += 1) {
+        const arg = process_args[arg_index];
+        if (std.mem.eql(u8, arg, "--binary")) {
+            arg_index += 1;
+            if (arg_index == process_args.len) return error.MissingBinaryPath;
+            binary_path = process_args[arg_index];
+            build = false;
+        } else if (filter == null) {
+            filter = arg;
+        } else {
+            return error.UnexpectedArgument;
+        }
+    }
     if (filter) |f| out(io, bold ++ "Filter: " ++ reset ++ "{s}\n", .{f});
 
     // 1. Build absolution
-    out(io, bold ++ "Building absolution..." ++ reset ++ "\n", .{});
-    try buildAbsolution(gpa, io);
+    if (build) {
+        out(io, bold ++ "Building absolution..." ++ reset ++ "\n", .{});
+        try buildAbsolution(gpa, io);
+    }
 
-    std.Io.Dir.cwd().access(io, "zig-out/bin/absolution", .{}) catch {
-        out(io, red ++ "absolution binary not found at zig-out/bin/absolution" ++ reset ++ "\n", .{});
+    std.Io.Dir.cwd().access(io, binary_path, .{}) catch {
+        out(io, red ++ "absolution binary not found at {s}" ++ reset ++ "\n", .{binary_path});
         std.process.exit(1);
     };
 
@@ -72,7 +92,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
-        if (runOneTest(gpa, arena, io, tc, idx)) {
+        if (runOneTest(gpa, arena, io, binary_path, tc, idx)) {
             out(io, "  " ++ green ++ "PASS" ++ reset ++ "  {s}\n", .{tc.test_id});
             passed += 1;
         } else |err| {
@@ -151,9 +171,9 @@ fn discoverTests(arena: std.mem.Allocator, io: std.Io, cases: *std.ArrayList(Tes
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.basename, ".c")) continue;
 
-        const c_path = try std.fmt.allocPrint(arena, "tests/{s}", .{entry.path});
-        const golden_path = try std.fmt.allocPrint(arena, "{s}.zon", .{c_path});
-        const skip_path = try std.fmt.allocPrint(arena, "{s}.zon.skip-arocc-bug", .{c_path});
+        const c_path = try arena.print("tests/{s}", .{entry.path});
+        const golden_path = try arena.print("{s}.zon", .{c_path});
+        const skip_path = try arena.print("{s}.zon.skip-arocc-bug", .{c_path});
 
         const dir_path = if (std.mem.lastIndexOfScalar(u8, c_path, '/')) |i|
             c_path[0..i]
@@ -165,7 +185,7 @@ fn discoverTests(arena: std.mem.Allocator, io: std.Io, cases: *std.ArrayList(Tes
         else
             dir_path;
 
-        const test_id = try std.fmt.allocPrint(arena, "{s}/{s}", .{ parent_name, entry.basename });
+        const test_id = try arena.print("{s}/{s}", .{ parent_name, entry.basename });
 
         // Skip marker
         if (fileExists(cwd, io, skip_path)) {
@@ -183,11 +203,11 @@ fn discoverTests(arena: std.mem.Allocator, io: std.Io, cases: *std.ArrayList(Tes
         if (!fileExists(cwd, io, golden_path)) continue;
 
         // .flags sidecar (extra compiler flags after --)
-        const flags_path = try std.fmt.allocPrint(arena, "{s}.flags", .{c_path});
+        const flags_path = try arena.print("{s}.flags", .{c_path});
         const flags: []const []const u8 = readNonCommentLines(arena, cwd, io, flags_path) catch &.{};
 
         // .targets sidecar (explicit target list, or fall back to the .c file itself)
-        const targets_path = try std.fmt.allocPrint(arena, "{s}.targets", .{c_path});
+        const targets_path = try arena.print("{s}.targets", .{c_path});
         const targets: []const []const u8 = blk: {
             const lines = readNonCommentLines(arena, cwd, io, targets_path) catch {
                 const one = try arena.alloc([]const u8, 1);
@@ -196,13 +216,13 @@ fn discoverTests(arena: std.mem.Allocator, io: std.Io, cases: *std.ArrayList(Tes
             };
             const resolved = try arena.alloc([]const u8, lines.len);
             for (lines, 0..) |line, i| {
-                resolved[i] = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, line });
+                resolved[i] = try arena.print("{s}/{s}", .{ dir_path, line });
             }
             break :blk resolved;
         };
 
         // .in sidecar (invariant constraint file)
-        const inv_path = try std.fmt.allocPrint(arena, "{s}.in", .{c_path});
+        const inv_path = try arena.print("{s}.in", .{c_path});
         const invariant_path: ?[]const u8 = if (fileExists(cwd, io, inv_path)) inv_path else null;
 
         try cases.append(arena, .{
@@ -225,20 +245,21 @@ fn runOneTest(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
     io: std.Io,
+    binary_path: []const u8,
     tc: TestCase,
     idx: usize,
 ) !void {
-    const test_dir = try std.fmt.allocPrint(arena, tmp_base ++ "/{d}", .{idx});
+    const test_dir = try arena.print(tmp_base ++ "/{d}", .{idx});
     try std.Io.Dir.cwd().createDirPath(io, test_dir);
 
-    const out_zon = try std.fmt.allocPrint(arena, "{s}/out.zon", .{test_dir});
-    const out_fuzzer = try std.fmt.allocPrint(arena, "{s}/fuzzer.c", .{test_dir});
-    const out_redef = try std.fmt.allocPrint(arena, "{s}/redef.txt", .{test_dir});
-    const out_obj = try std.fmt.allocPrint(arena, "{s}/fuzzer.o", .{test_dir});
+    const out_zon = try arena.print("{s}/out.zon", .{test_dir});
+    const out_fuzzer = try arena.print("{s}/fuzzer.c", .{test_dir});
+    const out_redef = try arena.print("{s}/redef.txt", .{test_dir});
+    const out_obj = try arena.print("{s}/fuzzer.o", .{test_dir});
 
     // -- Build absolution argv --
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(arena, "zig-out/bin/absolution");
+    try argv.append(arena, binary_path);
     for (tc.targets) |t| {
         try argv.appendSlice(arena, &.{ "--targets", t });
     }

@@ -25,27 +25,33 @@ runs:
         # Linux release is a tar.gz with minisign-linux/{x86_64,aarch64}/minisign.
         # macOS release is a zip with a universal binary at the root.
         minisign_ver="0.12"
+        minisign_linux_sha256="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73"
+        minisign_macos_sha256="89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63"
         minisign_base="https://github.com/jedisct1/minisign/releases/download/${minisign_ver}"
         dest="${RUNNER_TOOL_CACHE:-$HOME/.cache}/minisign"
         mkdir -p "$dest"
 
+        tmpdir=$(mktemp -d)
+        trap 'rm -rf "$tmpdir"' EXIT
+
         case "$os" in
           linux)
-            tmpdir=$(mktemp -d)
-            curl -sSfL "${minisign_base}/minisign-${minisign_ver}-linux.tar.gz" \
-              | tar -xz -C "$tmpdir"
+            curl -sSfL -o "${tmpdir}/minisign-linux.tar.gz" \
+              "${minisign_base}/minisign-${minisign_ver}-linux.tar.gz"
+            echo "${minisign_linux_sha256}  ${tmpdir}/minisign-linux.tar.gz" \
+              | sha256sum -c -
+            tar -xzf "${tmpdir}/minisign-linux.tar.gz" -C "$tmpdir"
             cp "${tmpdir}/minisign-linux/${arch}/minisign" "${dest}/minisign"
-            rm -rf "$tmpdir"
             ;;
           macos)
-            tmpdir=$(mktemp -d)
             curl -sSfL -o "${tmpdir}/minisign-macos.zip" \
               "${minisign_base}/minisign-${minisign_ver}-macos.zip"
+            echo "${minisign_macos_sha256}  ${tmpdir}/minisign-macos.zip" \
+              | shasum -a 256 -c -
             python3 -c "
         import zipfile
         zipfile.ZipFile('${tmpdir}/minisign-macos.zip').extract('minisign', '${dest}')
         "
-            rm -rf "$tmpdir"
             ;;
         esac
         chmod +x "${dest}/minisign"
@@ -62,7 +68,7 @@ runs:
         # build.zig.zon may come from an untrusted PR checkout; only accept a plain semver triple.
         version=$(grep -m1 'minimum_zig_version' build.zig.zon | sed 's/.*"\(.*\)".*/\1/')
         if [[ -z "${version}" ]] || [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          echo "::error::minimum_zig_version must be a semver triple (e.g. 0.16.0)" >&2
+          echo "::error::minimum_zig_version must be a semver triple (e.g. 0.17.1)" >&2
           exit 1
         fi
 

@@ -30,16 +30,20 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !Invariant {
     );
     defer gpa.free(bytes);
 
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(zon_allocator);
-
-    const globals = try std.zon.parse.fromSliceAlloc(
-        []ir.Global,
-        zon_allocator,
-        bytes,
-        &diag,
-        .{ .ignore_unknown_fields = false },
-    );
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const globals = std.zon.parse.fromSlice([]ir.Global, .{
+        .gpa = gpa,
+        .arena = zon_allocator,
+        .source = bytes,
+        .diagnostics = &diag,
+        .ignore_unknown_fields = false,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => {
+            diag.log(path);
+            return error.ParseZon;
+        },
+    };
 
     return .{ .globals = globals, .arena = arena };
 }
@@ -127,7 +131,7 @@ pub fn applyToGlobals(
 /// source path so that e.g. `file1.c:var` and `file2.c:var` get distinct keys.
 fn uniqueKey(alloc: std.mem.Allocator, name: []const u8, source_file: []const u8, is_static: bool) ![]const u8 {
     if (is_static)
-        return std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ source_file, name });
+        return alloc.print("{s}\x00{s}", .{ source_file, name });
     return name;
 }
 
