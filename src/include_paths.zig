@@ -6,19 +6,12 @@ const std = @import("std");
 /// Add Zig's bundled compiler and libc headers as system include paths.
 pub fn addZigCcImplicitIncludes(driver: *aro.Driver, resource_dir: []const u8) !void {
     const comp = driver.comp;
-    const zig_lib_dir = try std.fs.path.join(comp.arena, &.{ resource_dir, "lib" });
-    const compiler_include = try std.fs.path.join(comp.arena, &.{ zig_lib_dir, "include" });
+    const compiler_include = try std.fs.path.join(comp.arena, &.{ resource_dir, "lib", "include" });
     try driver.includes.append(comp.gpa, .{ .kind = .system, .path = compiler_include });
 
     const target = comp.target.toZigTarget();
-    if (!std.zig.target.canBuildLibC(&target)) return;
-
-    const libc_dirs = try std.zig.LibCDirs.detectFromBuilding(
-        comp.arena,
-        .initCwd(zig_lib_dir),
-        &target,
-    );
-    for (libc_dirs.libc_include_dir_list) |path| {
+    const libc_dirs = try includeDirsForTarget(comp.arena, resource_dir, &target);
+    for (libc_dirs) |path| {
         try driver.includes.append(comp.gpa, .{ .kind = .system, .path = path });
     }
 }
