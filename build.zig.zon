@@ -2,11 +2,11 @@
     .name = .absolution,
     .version = "2.0.0",
     .fingerprint = 0x552b58a887ba4c67, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .clap = .{
-            .url = "https://github.com/Hejsil/zig-clap/archive/refs/tags/0.12.0.tar.gz",
-            .hash = "clap-0.12.0-oBajB7foAQDqlSwaSG5g0yq7xGbQARUsBk5T64gAOqP5",
+            .url = "git+https://github.com/Hejsil/zig-clap.git#16536116d63546662a96e7b8d6111334704206dc",
+            .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
         },
         .aro = .{
             .url = "git+https://github.com/Ledger-Donjon/arocc.git?ref=fork/absolution#600d15a764b5804eed0b69409560e6e7027d2ca3",
