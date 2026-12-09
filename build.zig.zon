@@ -1,6 +1,6 @@
 .{
     .name = .absolution,
-    .version = "2.0.0",
+    .version = "2.1.0",
     .fingerprint = 0x552b58a887ba4c67, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
